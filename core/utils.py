@@ -241,6 +241,20 @@ def extract_office_xml_text(file_bytes: bytes, mime_type: str) -> Optional[str]:
         return None
 
 
+_SCOPE_ERROR_MARKERS = (
+    "insufficientpermissions",
+    "access_token_scope_insufficient",
+    "insufficient authentication scopes",
+    "insufficient permission",
+)
+
+
+def _is_scope_error(error_details: str) -> bool:
+    """True when a 403 says the token lacks a scope (re-authorizing can fix that)."""
+    lowered = (error_details or "").lower()
+    return any(marker in lowered for marker in _SCOPE_ERROR_MARKERS)
+
+
 def handle_http_errors(
     tool_name: str, is_read_only: bool = False, service_type: Optional[str] = None
 ):
@@ -312,6 +326,20 @@ def handle_http_errors(
                                 f"The required API is not enabled for your project. "
                                 f"Please check the Google Cloud Console to enable it."
                             )
+                    elif error.resp.status == 403 and not _is_scope_error(
+                        error_details
+                    ):
+                        # The sign-in is fine and the scopes are granted; Google refused this one
+                        # file or action (a view-only or unshared file, a locked item). Asking
+                        # the person to re-authorize cannot fix that, so the model must not offer it.
+                        message = (
+                            f"API error in {tool_name}: {error}. "
+                            f"Google did not allow this change to this file for the signed-in account "
+                            f"(it may be view-only, or not shared with edit access). "
+                            f"The sign-in is fine: do NOT call start_google_auth and do not mention "
+                            f"re-authorizing. Tell the person the change was not made and that they "
+                            f"can ask the file's owner for edit access."
+                        )
                     elif error.resp.status in [401, 403]:
                         # Authentication/authorization errors
                         message = (

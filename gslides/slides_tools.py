@@ -6,6 +6,7 @@ This module provides MCP tools for interacting with Google Slides API.
 
 import logging
 import asyncio
+import uuid
 from typing import List, Dict, Any, Optional
 
 from googleapiclient.errors import HttpError
@@ -99,12 +100,18 @@ Edit this presentation with batch_update_presentation; do not create another one
 MAX_SLIDES_ON_CREATE = 20
 
 
-def _slide_requests(slides: List[Dict[str, Optional[str]]]) -> List[Dict[str, Any]]:
+def _slide_requests(
+    slides: List[Dict[str, Optional[str]]],
+    id_prefix: str = "aize_s",
+    insertion_index: Optional[int] = None,
+) -> List[Dict[str, Any]]:
     """Valid batchUpdate requests for titled slides.
 
     Models asked to write slide text through batch_update_presentation invent request
     shapes ("pageObjectId", "createParagraphStyle", insertion past the end) and Google
     answers 400. Here the layout placeholders get ids we choose, so the text lands in them.
+    A deck that already has slides needs a different id_prefix per call (object ids are unique
+    in a deck); insertion_index (0-based) places the first slide, the rest follow it.
     """
     if not isinstance(slides, list) or not slides:
         raise UserInputError(
@@ -124,9 +131,9 @@ def _slide_requests(slides: List[Dict[str, Optional[str]]]) -> List[Dict[str, An
         slide_title = str(slide.get("title") or "")
         slide_body = str(slide.get("body") or "")
         slide_id, title_id, body_id = (
-            f"aize_s{i}",
-            f"aize_s{i}_title",
-            f"aize_s{i}_body",
+            f"{id_prefix}{i}",
+            f"{id_prefix}{i}_title",
+            f"{id_prefix}{i}_body",
         )
         mappings = [
             {"layoutPlaceholder": {"type": "TITLE", "index": 0}, "objectId": title_id}
@@ -135,25 +142,84 @@ def _slide_requests(slides: List[Dict[str, Optional[str]]]) -> List[Dict[str, An
             mappings.append(
                 {"layoutPlaceholder": {"type": "BODY", "index": 0}, "objectId": body_id}
             )
-        requests.append(
-            {
-                "createSlide": {
-                    "objectId": slide_id,
-                    "slideLayoutReference": {
-                        "predefinedLayout": "TITLE_AND_BODY"
-                        if slide_body
-                        else "TITLE_ONLY"
-                    },
-                    "placeholderIdMappings": mappings,
-                }
-            }
-        )
+        create_slide: Dict[str, Any] = {
+            "objectId": slide_id,
+            "slideLayoutReference": {
+                "predefinedLayout": "TITLE_AND_BODY" if slide_body else "TITLE_ONLY"
+            },
+            "placeholderIdMappings": mappings,
+        }
+        if insertion_index is not None:
+            create_slide["insertionIndex"] = insertion_index + i
+        requests.append({"createSlide": create_slide})
         # insertText rejects empty text, so an empty title stays an empty placeholder.
         if slide_title:
             requests.append({"insertText": {"objectId": title_id, "text": slide_title}})
         if slide_body:
             requests.append({"insertText": {"objectId": body_id, "text": slide_body}})
     return requests
+
+
+@server.tool()
+@handle_http_errors("add_slide", service_type="slides")
+@require_google_service("slides", "slides")
+async def add_slide(
+    service,
+    user_google_email: str,
+    presentation_id: str,
+    title: str,
+    body: str = "",
+    position: Optional[int] = None,
+) -> str:
+    """
+    Add one slide with a title (and optional body text) to an existing Google Slides presentation.
+
+    Use this instead of batch_update_presentation to add a slide: the request is built
+    for you, so it cannot be malformed. Only the deck itself changes; existing slides are untouched.
+
+    Args:
+        user_google_email (str): The user's Google email address. Required.
+        presentation_id (str): The ID of the presentation to add the slide to.
+        title (str): The slide's title text.
+        body (str): Optional body text (the layout then has a title and a text box).
+        position (int): Optional 1-based place for the new slide; omitted means the end.
+
+    Returns:
+        str: The new slide's ID and the deck URL.
+    """
+    logger.info(
+        f"[add_slide] Invoked. Email: '{user_google_email}', ID: '{presentation_id}', Position: {position}"
+    )
+
+    if not str(title or "").strip():
+        raise UserInputError("title is required.")
+    if position is not None and (not isinstance(position, int) or position < 1):
+        raise UserInputError("position must be a whole number from 1, or left out.")
+
+    prefix = f"aize_{uuid.uuid4().hex[:8]}_"
+    requests = _slide_requests(
+        [{"title": title, "body": body}],
+        id_prefix=prefix,
+        insertion_index=None if position is None else position - 1,
+    )
+
+    result = await asyncio.to_thread(
+        service.presentations()
+        .batchUpdate(presentationId=presentation_id, body={"requests": requests})
+        .execute
+    )
+
+    replies = result.get("replies", [])
+    slide_id = f"{prefix}0"
+    if replies and "createSlide" in replies[0]:
+        slide_id = replies[0]["createSlide"].get("objectId", slide_id)
+
+    logger.info(f"Slide added to {presentation_id} for {user_google_email}")
+    return f"""Slide Added Successfully for {user_google_email}:
+- Presentation ID: {presentation_id}
+- URL: https://docs.google.com/presentation/d/{presentation_id}/edit
+- Slide ID: {slide_id}
+- Title: {title}"""
 
 
 @server.tool()
@@ -273,9 +339,11 @@ async def batch_update_presentation(
     """
     Apply batch updates to a Google Slides presentation.
 
-    Requests are raw Slides API requests and must match its schema exactly. To create a deck
-    with titled slides, use create_presentation(slides=[...]) instead. Element and placeholder
-    ids for insertText come from get_presentation.
+    Requests are raw Slides API requests and must match its schema exactly; do not guess their
+    fields. To add a slide with a title and text, use add_slide. To create a deck with titled
+    slides, use create_presentation(slides=[...]). Use this tool only for other edits, with
+    element and placeholder ids taken from get_presentation (insertText is
+    {"insertText": {"objectId": <element id>, "text": "..."}}).
 
     Args:
         user_google_email (str): The user's Google email address. Required.

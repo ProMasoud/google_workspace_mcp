@@ -106,6 +106,7 @@ forms:
 slides:
   core:
     - create_presentation
+    - add_slide
     - get_presentation
   extended:
     - batch_update_presentation
