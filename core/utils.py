@@ -249,6 +249,15 @@ _SCOPE_ERROR_MARKERS = (
 )
 
 
+_RATE_LIMIT_MARKERS = ("ratelimitexceeded", "dailylimitexceeded", "quotaexceeded")
+
+
+def _is_rate_limit_error(error_details: str) -> bool:
+    """True for a 403 that is Google's request limit, not a permission problem."""
+    lowered = (error_details or "").lower()
+    return any(marker in lowered for marker in _RATE_LIMIT_MARKERS)
+
+
 def _is_scope_error(error_details: str) -> bool:
     """True when a 403 says the token lacks a scope (re-authorizing can fix that)."""
     lowered = (error_details or "").lower()
@@ -326,19 +335,28 @@ def handle_http_errors(
                                 f"The required API is not enabled for your project. "
                                 f"Please check the Google Cloud Console to enable it."
                             )
+                    elif error.resp.status == 403 and _is_rate_limit_error(
+                        error_details
+                    ):
+                        message = (
+                            f"API error in {tool_name}: {error}. "
+                            f"Google is limiting requests right now. This is not a sign-in problem: "
+                            f"do NOT call start_google_auth. Wait a moment and try once more."
+                        )
                     elif error.resp.status == 403 and not _is_scope_error(
                         error_details
                     ):
                         # The sign-in is fine and the scopes are granted; Google refused this one
-                        # file or action (a view-only or unshared file, a locked item). Asking
-                        # the person to re-authorize cannot fix that, so the model must not offer it.
+                        # file or action (a view-only or unshared file, a locked item, a different
+                        # Google account than the one the file is shared with). Asking the person
+                        # to re-authorize cannot fix that, so the model must not offer it.
                         message = (
                             f"API error in {tool_name}: {error}. "
-                            f"Google did not allow this change to this file for the signed-in account "
-                            f"(it may be view-only, or not shared with edit access). "
-                            f"The sign-in is fine: do NOT call start_google_auth and do not mention "
-                            f"re-authorizing. Tell the person the change was not made and that they "
-                            f"can ask the file's owner for edit access."
+                            f"Google refused this request for this file with the signed-in account "
+                            f"(it may be view-only, or shared with a different Google account). "
+                            f"The sign-in itself is fine: do NOT call start_google_auth and do not "
+                            f"mention re-authorizing. Tell the person what was not done and that the "
+                            f"file's owner can give this account edit access."
                         )
                     elif error.resp.status in [401, 403]:
                         # Authentication/authorization errors

@@ -175,14 +175,16 @@ async def add_slide(
     Add one slide with a title (and optional body text) to an existing Google Slides presentation.
 
     Use this instead of batch_update_presentation to add a slide: the request is built
-    for you, so it cannot be malformed. Only the deck itself changes; existing slides are untouched.
+    for you, so it cannot be malformed. Existing slides are untouched. The slide uses the deck's
+    own "Title and body" (or "Title only") layout, which a deck imported from PowerPoint may lack.
 
     Args:
         user_google_email (str): The user's Google email address. Required.
         presentation_id (str): The ID of the presentation to add the slide to.
         title (str): The slide's title text.
         body (str): Optional body text (the layout then has a title and a text box).
-        position (int): Optional 1-based place for the new slide; omitted means the end.
+        position (int): Optional 1-based place for the new slide, at most the current slide count
+            plus one. Leave it out to add the slide at the end (the usual case).
 
     Returns:
         str: The new slide's ID and the deck URL.

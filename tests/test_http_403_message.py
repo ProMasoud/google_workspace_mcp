@@ -80,3 +80,29 @@ async def test_400_is_unchanged():
         _error(400, '{"error": {"code": 400, "message": "Unknown name"}}')
     )
     assert "re-authenticate" not in msg and "start_google_auth" not in msg
+
+
+@pytest.mark.asyncio
+async def test_403_rate_limit_says_wait_not_edit_access():
+    msg = await _message(
+        _error(
+            403,
+            '{"error": {"errors": [{"reason": "rateLimitExceeded"}], "code": 403, '
+            '"message": "Rate Limit Exceeded"}}',
+        )
+    )
+    assert "limiting requests" in msg and "do NOT call start_google_auth" in msg
+    assert "view-only" not in msg
+
+
+@pytest.mark.asyncio
+async def test_access_not_configured_keeps_its_own_message():
+    msg = await _message(
+        _error(
+            403,
+            '{"error": {"errors": [{"reason": "accessNotConfigured"}], "code": 403, '
+            '"message": "Google Slides API has not been used in project 123"}}',
+        )
+    )
+    assert "do NOT call start_google_auth" not in msg
+    assert "re-authenticate" not in msg
